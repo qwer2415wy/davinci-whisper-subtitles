@@ -641,7 +641,16 @@ def transcribe(path: str, args) -> tuple:
     except ImportError:
         return _transcribe_openai(path, args, lang)
 
-    compute = args.compute_type or ("float16" if args.device == "cuda" else "int8")
+    on_cuda = args.device == "cuda"
+    if args.device == "auto":
+        try:
+            import ctranslate2
+            on_cuda = ctranslate2.get_cuda_device_count() > 0
+        except Exception:
+            on_cuda = False
+    # device=auto picks the GPU when there is one, so it must get float16 too;
+    # int8 on a GPU measurably lowers accuracy.
+    compute = args.compute_type or ("float16" if on_cuda else "int8")
     print(f"[whisper] model '{args.model}' (device={args.device}, compute={compute})",
           file=sys.stderr)
     model = WhisperModel(args.model, device=args.device, compute_type=compute)
