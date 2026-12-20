@@ -31,6 +31,29 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Optional
 
+
+def _add_nvidia_dll_dirs() -> None:
+    """Windows: make the pip-installed CUDA libs (nvidia-cublas-cu12, nvidia-cudnn-cu12)
+    findable by ctranslate2. They live in site-packages\\nvidia\\*\\bin, which is not
+    on the DLL search path."""
+    if os.name != "nt":
+        return
+    for base in sys.path:
+        root = os.path.join(base, "nvidia")
+        if not os.path.isdir(root):
+            continue
+        for sub in os.listdir(root):
+            d = os.path.join(root, sub, "bin")
+            if os.path.isdir(d):
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                try:
+                    os.add_dll_directory(d)
+                except (OSError, AttributeError):
+                    pass
+
+
+_add_nvidia_dll_dirs()
+
 # --------------------------------------------------------------------------------------
 # Data model
 # --------------------------------------------------------------------------------------
