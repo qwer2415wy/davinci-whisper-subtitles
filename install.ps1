@@ -118,7 +118,9 @@ try {
     Warn "  Could not create a symlink, so the plugin was copied."
     Warn "  Re-run this installer after every 'git pull' to update it."
 }
-Set-Content -Path $Marker -Value $Repo -Encoding UTF8
+# Windows PowerShell 5.1's "-Encoding UTF8" writes a BOM, which the plugin then reads
+# as part of the path. Write UTF-8 without BOM instead.
+[System.IO.File]::WriteAllText($Marker, $Repo, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host @"
 

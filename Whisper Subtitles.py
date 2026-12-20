@@ -83,10 +83,16 @@ PYTHON = venv_python(BASE)
 WINDOW_ID = "WhisperSubtitles"
 LOGFILE = os.path.join(HOME, "whisper_subtitles.log")
 
-LANGUAGES = [("Auto detect", "auto"), ("Italian", "it"), ("English", "en"),
-             ("Spanish", "es"), ("French", "fr"), ("German", "de"), ("Portuguese", "pt")]
-MODELS = [("large-v3 (best)", "large-v3"), ("turbo (fast)", "turbo"),
+LANGUAGES = [("自動偵測", "auto"), ("繁體中文", "zh-TW"), ("義大利文", "it"),
+             ("英文", "en"), ("西班牙文", "es"), ("法文", "fr"), ("德文", "de"),
+             ("葡萄牙文", "pt")]
+MODELS = [("large-v3（最佳）", "large-v3"), ("turbo（快速）", "turbo"),
           ("medium", "medium"), ("small", "small"), ("base", "base"), ("tiny", "tiny")]
+
+# Whisper only knows "zh", and without a hint it often answers in Simplified. A prompt
+# written in Traditional Chinese steers it to Traditional characters.
+TRADITIONAL_PROMPT = "以下是繁體中文的字幕，使用臺灣常用的標點符號與用字。"
+LANGUAGE_ALIASES = {"zh-TW": ("zh", TRADITIONAL_PROMPT)}
 
 
 def log_file(msg):
@@ -204,7 +210,7 @@ def span_label(timeline, project, span):
         total = (frame - origin) / fps
         return "{:d}:{:04.1f}".format(int(total // 60), total % 60)
 
-    return "{} to {}  ({:.1f}s)".format(mmss(span[0]), mmss(span[1]),
+    return "{} 至 {}（{:.1f} 秒）".format(mmss(span[0]), mmss(span[1]),
                                         (span[1] - span[0]) / fps)
 
 
@@ -281,7 +287,7 @@ def build_wav(segs, sources, out_path, log):
     """A 16 kHz mono WAV mirroring the timeline, so the timings map 1:1."""
     ff = find_ffmpeg()
     if not ff:
-        raise RuntimeError("ffmpeg not found. Install it with: brew install ffmpeg")
+        raise RuntimeError("找不到 ffmpeg。Windows 請執行：winget install Gyan.FFmpeg")
     cmd = [ff, "-y", "-loglevel", "error"]
     for p in sources:
         cmd += ["-i", p]
@@ -294,8 +300,7 @@ def build_wav(segs, sources, out_path, log):
     filt.append("".join(labels) +
                 "amix=inputs={}:normalize=0:dropout_transition=0[out]".format(len(segs)))
     cmd += ["-filter_complex", ";".join(filt), "-map", "[out]", "-ac", "1", "-ar", "16000", out_path]
-    log("Rebuilding audio from {} clips ({} source file{})...".format(
-        len(segs), len(sources), "" if len(sources) == 1 else "s"))
+    log("正在從 {} 個 clip（{} 個來源檔）重建音訊...".format(len(segs), len(sources)))
     r = subprocess.run(cmd, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", env=utf8_env())
     if r.returncode != 0:
@@ -310,15 +315,18 @@ def build_wav(segs, sources, out_path, log):
 def run_whisper(wav, srt, opts, log):
     if not os.path.exists(PYTHON) or not os.path.exists(SCRIPT):
         raise RuntimeError(
-            "Could not find whisper_srt.py and its virtualenv.\n"
-            "Run install.sh from the repository, or point WHISPER_SUBTITLES_HOME at it.\n"
-            "Looked in: {}".format(BASE or "(unknown)"))
+            "找不到 whisper_srt.py 與其 virtualenv。\n"
+            "請在專案資料夾執行 install.ps1，或設定 WHISPER_SUBTITLES_HOME。\n"
+            "搜尋位置：{}".format(BASE or "（未知）"))
+    language, prompt = LANGUAGE_ALIASES.get(opts["language"], (opts["language"], None))
     cmd = [PYTHON, SCRIPT, wav, "-o", srt,
-           "-m", opts["model"], "-l", opts["language"],
+           "-m", opts["model"], "-l", language,
            "-c", str(opts["chars"]), "--max-lines", str(opts["lines"]),
            "--min-gap", "{:.4f}".format(opts["gap_sec"]),
            "--offset", "{:.4f}".format(opts.get("offset_sec", 0.0)),
            "--max-time", "{:.4f}".format(opts.get("max_time_sec", 0.0))]
+    if prompt:
+        cmd += ["--initial-prompt", prompt]
     if opts["fill_gaps"]:
         cmd.append("--fill-gaps")
     if opts["stretch"]:
@@ -327,7 +335,7 @@ def run_whisper(wav, srt, opts, log):
         cmd.append("--uppercase")
     if opts["nopunct"]:
         cmd.append("--no-punct")
-    log("Transcribing with {} - this may take a few minutes...".format(opts["model"]))
+    log("使用 {} 轉錄中，可能需要幾分鐘...".format(opts["model"]))
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace",
                             env=utf8_env())
@@ -340,13 +348,13 @@ def run_whisper(wav, srt, opts, log):
         progress = re.search(r"transcribing\D*(\d+(?:[.,]\d+)?)\s*%", line)
         if progress:
             # on screen only: dozens of lines, they would flood the log
-            log("Transcribing with {}... {:.0f}%".format(
+            log("使用 {} 轉錄中... {:.0f}%".format(
                 opts["model"], float(progress.group(1).replace(",", "."))), False)
         else:
             log_file(line)
     proc.wait()
     if proc.returncode != 0 or not os.path.exists(srt):
-        raise RuntimeError("whisper_srt.py failed - see " + LOGFILE)
+        raise RuntimeError("whisper_srt.py 執行失敗，請查看 " + LOGFILE)
     return srt
 
 
@@ -430,13 +438,12 @@ def insert_srt(project, timeline, srt, log, replace, span=None):
     clashing = subtitles_in_way(timeline, span)
     if clashing and not replace:
         raise RuntimeError(
-            "Subtitle 1 already has {} subtitles{}. Tick \"Replace existing "
-            "subtitles\", or clear the track first.".format(
-                len(clashing), " in the marked range" if span else ""))
+            "Subtitle 1 軌{}已有 {} 句字幕。請勾選「取代現有字幕」，"
+            "或先清空該軌。".format("的標記範圍內" if span else "", len(clashing)))
 
     cues = parse_srt(srt)
     if not cues:
-        raise RuntimeError("The generated SRT was empty.")
+        raise RuntimeError("產生的 SRT 是空的（沒有辨識到語音）。")
 
     if existing:
         keep = []
@@ -445,12 +452,12 @@ def insert_srt(project, timeline, srt, log, replace, span=None):
             keep = [c for c in read_subtitle_track(timeline, fps, origin)
                     if c["end"] <= lo or c["start"] >= hi]
             if keep:
-                log("Keeping {} subtitles outside the range, redoing {}...".format(
+                log("保留範圍外的 {} 句字幕，重做範圍內的 {} 句...".format(
                     len(keep), len(clashing)))
             elif clashing:
-                log("Replacing {} existing subtitles...".format(len(clashing)))
+                log("取代現有的 {} 句字幕...".format(len(clashing)))
         else:
-            log("Replacing {} existing subtitles...".format(len(existing)))
+            log("取代現有的 {} 句字幕...".format(len(existing)))
         timeline.DeleteClips(existing)
         cues = keep + cues
         write_srt(srt, cues)
@@ -460,18 +467,42 @@ def insert_srt(project, timeline, srt, log, replace, span=None):
         timeline.AddTrack("subtitle")
     items = mp.ImportMedia([srt])
     if not items:
-        raise RuntimeError("Resolve refused to import the SRT.")
+        raise RuntimeError("Resolve 拒絕匯入 SRT。")
     # NOTE: passing trackIndex or recordFrame would append the subtitles at the very
-    # end of the timeline. With mediaPoolItem alone, and an empty track, they line up.
-    ok = mp.AppendToTimeline([{"mediaPoolItem": items[0]}])
-    n = len(timeline.GetItemListInTrack("subtitle", 1) or [])
+    # end of the timeline. With mediaPoolItem alone, and an empty track, they line up -
+    # but only relative to the PLAYHEAD: time 0 of the SRT lands wherever it sits. The
+    # cue times are measured from the start of the timeline, so park the playhead
+    # there for the insert, then put it back where the user left it.
+    playhead = None
+    try:
+        playhead = timeline.GetCurrentTimecode()
+        timeline.SetCurrentTimecode(timeline.GetStartTimecode())
+    except Exception:
+        log("警告：無法把播放頭移到 timeline 起點，字幕位置可能偏移。")
+    try:
+        ok = mp.AppendToTimeline([{"mediaPoolItem": items[0]}])
+    finally:
+        if playhead:
+            try:
+                timeline.SetCurrentTimecode(playhead)
+            except Exception:
+                pass
+    placed = timeline.GetItemListInTrack("subtitle", 1) or []
+    n = len(placed)
     try:
         mp.DeleteClips(items)   # the text lives in the timeline now, the clip is dead weight
     except Exception:
         pass
     if not ok or n == 0:
-        raise RuntimeError("Could not insert the subtitles into the timeline.")
-    log("Done - {} subtitles on Subtitle 1.".format(n))
+        raise RuntimeError("無法把字幕插入 timeline。")
+    # Say so loudly if the first subtitle did not land where its timestamp says.
+    expected = origin + int(round(min(c["start"] for c in cues) * fps))
+    actual = min(i.GetStart() for i in placed)
+    if abs(actual - expected) > 2:
+        log("警告：字幕位置偏移 {} 格（第一句應在第 {} 格，實際在第 {} 格）。".format(
+            actual - expected, expected, actual))
+    else:
+        log("完成：Subtitle 1 軌共 {} 句字幕。".format(n))
 
 
 # --------------------------------------------------------------------------------------
@@ -576,26 +607,26 @@ def main():
             ui.CheckBox({"ID": wid, "Text": text, "Checked": checked, "Weight": 0,
                          "MinimumSize": [FIELD, ROW]})])
 
-    win = disp.AddWindow({"ID": WINDOW_ID, "WindowTitle": "Create Subtitles with Whisper",
+    win = disp.AddWindow({"ID": WINDOW_ID, "WindowTitle": "使用 Whisper 建立字幕",
                           "Geometry": [200, 100, WIN_W, WIN_H]}, [
         ui.VGroup({"Spacing": 6, "Margin": MARGIN}, [
             row("Timeline", combo("Timeline")),
-            row("Audio Track", combo("Track")),
-            row("Language", combo("Lang")),
-            row("Model", combo("Model")),
-            row("Maximum", number("Chars", 18, 4, 60, "characters per line")),
-            row("Lines", combo("Lines")),
-            row("Gap Between Subtitles", number("Gap", 0, 0, 25, "frames")),
+            row("音軌", combo("Track")),
+            row("語言", combo("Lang")),
+            row("模型", combo("Model")),
+            row("每行上限", number("Chars", 18, 4, 60, "個字元")),
+            row("行數", combo("Lines")),
+            row("字幕間隔", number("Gap", 0, 0, 25, "格")),
 
             ui.VGap(10),
-            check("Fill", "No gaps between subtitles", True),
-            check("Stretch", "Extend subtitles that are too short", True),
-            check("Upper", "UPPERCASE"),
-            check("NoPunct", "No punctuation"),
-            check("Replace", "Replace existing subtitles"),
+            check("Fill", "字幕之間不留空隙", True),
+            check("Stretch", "延長過短的字幕", True),
+            check("Upper", "英文轉大寫"),
+            check("NoPunct", "移除標點符號"),
+            check("Replace", "取代現有字幕"),
 
             ui.VGap(10),
-            ui.Label({"ID": "Status", "Text": "Ready.", "Weight": 0,
+            ui.Label({"ID": "Status", "Text": "就緒。", "Weight": 0,
                       "MinimumSize": [LBL + FIELD, 44], "WordWrap": True,
                       "Alignment": {"AlignLeft": True, "AlignTop": True}}),
 
@@ -603,9 +634,9 @@ def main():
             ui.HGroup({"Weight": 0, "Spacing": 10}, [
                 ui.Label({"Text": "", "Weight": 0,
                           "MinimumSize": [LBL + FIELD - 260, 32]}),
-                ui.Button({"ID": "Cancel", "Text": "Cancel", "Weight": 0,
+                ui.Button({"ID": "Cancel", "Text": "取消", "Weight": 0,
                            "MinimumSize": [120, 30], "MaximumSize": [120, 30]}),
-                ui.Button({"ID": "Create", "Text": "Create", "Default": True, "Weight": 0,
+                ui.Button({"ID": "Create", "Text": "建立", "Default": True, "Weight": 0,
                            "MinimumSize": [120, 30], "MaximumSize": [120, 30]})]),
         ])])
 
@@ -621,8 +652,8 @@ def main():
     it["Lang"].CurrentIndex = 0  # Auto detect: Whisper works out the language itself
     for label, _ in MODELS:
         it["Model"].AddItem(label)
-    it["Lines"].AddItem("Single")
-    it["Lines"].AddItem("Double")
+    it["Lines"].AddItem("單行")
+    it["Lines"].AddItem("雙行")
 
     state = {"tracks": tracks}
 
@@ -650,8 +681,8 @@ def main():
         """Says up front whether an in/out range is going to be used."""
         span = marked_span(tl)
         if not span:
-            return "Ready."
-        return "Ready - only the marked range will be done: " + span_label(tl, project, span)
+            return "就緒。"
+        return "就緒：只會處理標記範圍 " + span_label(tl, project, span)
 
     def on_timeline(ev):
         """Picking another timeline repopulates the audio tracks: they differ."""
@@ -672,7 +703,7 @@ def main():
         # Subtitles always land on the current timeline, so make the chosen one current.
         open_now = project.GetCurrentTimeline()
         if not open_now or timeline.GetName() != open_now.GetName():
-            log("Switching to timeline \"{}\"...".format(timeline.GetName()))
+            log("切換到 timeline「{}」...".format(timeline.GetName()))
             project.SetCurrentTimeline(timeline)
             timeline = project.GetCurrentTimeline()
 
@@ -685,7 +716,7 @@ def main():
             marks = None
         span = marked_span(timeline)
         if span:
-            log("Using the marked range: {}".format(span_label(timeline, project, span)))
+            log("使用標記範圍：{}".format(span_label(timeline, project, span)))
             opts = dict(opts,
                         offset_sec=(span[0] - timeline.GetStartFrame()) / fps,
                         max_time_sec=(span[1] - timeline.GetStartFrame()) / fps)
@@ -695,16 +726,15 @@ def main():
         clashing = subtitles_in_way(timeline, span)
         if clashing and not opts["replace"]:
             raise RuntimeError(
-                "Subtitle 1 already has {} subtitles{}. Tick \"Replace existing "
-                "subtitles\", or clear the track first.".format(
-                    len(clashing), " in the marked range" if span else ""))
+                "Subtitle 1 軌{}已有 {} 句字幕。請勾選「取代現有字幕」，"
+                "或先清空該軌。".format("的標記範圍內" if span else "", len(clashing)))
 
         segs, sources, skipped = read_track(timeline, project, opts["track"], span)
         if not segs:
-            raise RuntimeError("No audio clips with media on the selected track"
-                               + (" inside the marked range." if span else "."))
+            raise RuntimeError("所選音軌上沒有帶媒體的音訊 clip" + (
+                "（標記範圍內）。" if span else "。Multicam / 複合 clip 請先攤平。"))
         if skipped:
-            log("Warning: skipped {} clip(s), source file not found".format(skipped))
+            log("警告：略過 {} 個 clip（找不到來源檔）".format(skipped))
         # A fresh folder each run: ImportMedia refuses a path it has already imported.
         tmp = tempfile.mkdtemp(prefix="whisper_sub_")
         try:
@@ -739,7 +769,7 @@ def main():
             opts = read_options()
             log_file("options: " + repr(opts))
         except Exception:
-            log("ERROR reading the options - see " + LOGFILE)
+            log("讀取選項時發生錯誤，請查看 " + LOGFILE)
             try:
                 with open(LOGFILE, "a", encoding="utf-8") as fh:
                     fh.write(traceback.format_exc())
@@ -747,20 +777,20 @@ def main():
                 pass
             return
         try:
-            it["Create"].Text = "Working..."
+            it["Create"].Text = "處理中..."
         except Exception:
             pass
         try:
             work(opts)
         except Exception as e:
-            log("ERROR: {}".format(e))
+            log("錯誤：{}".format(e))
             try:
                 with open(LOGFILE, "a", encoding="utf-8") as fh:
                     fh.write(traceback.format_exc())
             except Exception:
                 pass
         try:
-            it["Create"].Text = "Create"
+            it["Create"].Text = "建立"
         except Exception:
             pass
 
